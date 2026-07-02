@@ -1,0 +1,62 @@
+name: LedgerLens CI/CD
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run schema-contract tests
+        run: pytest tests/ -v
+        env:
+          OPENAI_API_KEY: "sk-test-dummy-key-for-ci"
+
+  build-and-deploy:
+    needs: test
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build Docker image
+        run: docker build -t ledgerlens:${{ github.sha }} .
+
+      # --- Deploy to Cloud Run (requires GCP_SA_KEY, GCP_PROJECT_ID, GCP_REGION secrets) ---
+      - name: Authenticate to Google Cloud
+        if: ${{ env.GCP_PROJECT_ID != '' }}
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+
+      - name: Set up Cloud SDK
+        if: ${{ env.GCP_PROJECT_ID != '' }}
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Push and deploy to Cloud Run
+        if: ${{ env.GCP_PROJECT_ID != '' }}
+        run: |
+          gcloud auth configure-docker
+          docker tag ledgerlens:${{ github.sha }} gcr.io/${{ secrets.GCP_PROJECT_ID }}/ledgerlens:${{ github.sha }}
+          docker push gcr.io/${{ secrets.GCP_PROJECT_ID }}/ledgerlens:${{ github.sha }}
+          gcloud run deploy ledgerlens \
+            --image gcr.io/${{ secrets.GCP_PROJECT_ID }}/ledgerlens:${{ github.sha }} \
+            --region ${{ secrets.GCP_REGION }} \
+            --platform managed \
+            --allow-unauthenticated \
+            --set-env-vars OPENAI_API_KEY=${{ secrets.OPENAI_API_KEY }}
+        env:
+          GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
